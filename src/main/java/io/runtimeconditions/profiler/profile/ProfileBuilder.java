@@ -12,9 +12,11 @@ import io.runtimeconditions.profiler.core.Schemas;
 import io.runtimeconditions.profiler.extract.Extractor;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 
 /** Assembles a profile from extracted conditions and validates it before it is written. */
@@ -73,6 +75,19 @@ public final class ProfileBuilder {
         if (!problems.isEmpty()) {
             throw new ProfilerException("schema", "the profile does not match the core profile schema: " + String.join("; ", problems));
         }
+
+        Set<String> seenNames = new HashSet<>();
+        JsonNode conditions = profile.path("conditions");
+
+        for (int index = 0; index < conditions.size(); index++) {
+            String name = conditions.get(index).path("name").asText();
+
+            if (!name.isEmpty() && !seenNames.add(name)) {
+                throw new ProfilerException(
+                        "schema",
+                        "duplicate condition name '" + name + "' at conditions[" + index + "]");
+            }
+        }
         Map<String, JsonNode> schemas = new LinkedHashMap<>();
         for (Binding binding : closure) {
             for (JsonNode item : binding.model().path("schemas")) {
@@ -80,7 +95,6 @@ public final class ProfileBuilder {
             }
         }
         Map<String, JsonSchema> compiled = new HashMap<>();
-        JsonNode conditions = profile.path("conditions");
         for (int index = 0; index < conditions.size(); index++) {
             JsonNode condition = conditions.get(index);
             String type = condition.path("interface").path("type").asText();
