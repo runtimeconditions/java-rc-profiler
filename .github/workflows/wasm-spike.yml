@@ -57,6 +57,36 @@ jobs:
           JAVA_HOME="$GRAALVM_HOME" mvn -B -ntp test "-DargLine=-agentlib:native-image-agent=config-merge-dir=$RUNNER_TEMP/metadata"
           ls -la "$RUNNER_TEMP/metadata"
 
+      # A browser has no file system, so Web Image gives Java an in-memory one. This throwaway entry point copies the
+      # conformance workloads and packages, embedded as resources, into it under /work and then runs the unchanged CLI.
+      - name: Write the spike entry point
+        run: |
+          spike="$RUNNER_TEMP/spike" && mkdir -p "$spike/src" "$spike/classes/spike"
+          cp -r src/test/resources/workloads src/test/resources/packages "$spike/classes/spike/"
+          (cd "$spike/classes/spike" && find workloads packages -type f | sort > files.txt)
+          cat > "$spike/src/SpikeMain.java" <<'JAVA'
+          import java.io.InputStream;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          public final class SpikeMain {
+              public static void main(String[] args) throws Exception {
+                  try (InputStream list = SpikeMain.class.getResourceAsStream("/spike/files.txt")) {
+                      for (String name : new String(list.readAllBytes(), "UTF-8").split("\n")) {
+                          if (name.isEmpty()) continue;
+                          Path target = Path.of("/work", name);
+                          Files.createDirectories(target.getParent());
+                          try (InputStream in = SpikeMain.class.getResourceAsStream("/spike/" + name)) {
+                              Files.write(target, in.readAllBytes());
+                          }
+                      }
+                  }
+                  System.exit(io.runtimeconditions.profiler.Cli.run(args, System.out, System.err));
+              }
+          }
+          JAVA
+          javac --release 17 -cp "$JAR" -d "$spike/classes" "$spike/src/SpikeMain.java"
+          echo "SPIKE_CP=$JAR:$spike/classes" >> "$GITHUB_ENV"
+
       - name: Compile to WebAssembly
         run: |
           mkdir -p "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP/out"
@@ -64,7 +94,8 @@ jobs:
           set -o pipefail
           /usr/bin/time -v "$GRAALVM_HOME/bin/native-image" --tool:svm-wasm \
             -H:ConfigurationFileDirectories="$RUNNER_TEMP/metadata" \
-            -jar "$JAR" -o profiler 2>&1 | tee build.log
+            -H:IncludeResources='spike/.*' \
+            -cp "$SPIKE_CP" SpikeMain -o profiler 2>&1 | tee build.log
           {
             echo "## Build"
             echo "- time: $(( $(date +%s) - start ))s"
@@ -97,7 +128,9 @@ jobs:
             args=(profile generate --project "$PWD/$res/workloads/$name" --classpath "$cp" --name "$name" --workload-uri "https://services.example.com/$name")
             java -jar "$JAR" "${args[@]}" > "$out/$name.jvm.yaml" 2> "$out/$name.jvm.err"
             s=$(date +%s%N)
-            node "$module" "${args[@]}" > "$out/$name.wasm.yaml" 2> "$out/$name.wasm.err"; code=$?
+            wcp=$(echo "$packages" | tr ',' '\n' | sed "s#^#/work/packages/#" | paste -sd:)
+            wargs=(profile generate --project "/work/workloads/$name" --classpath "$wcp" --name "$name" --workload-uri "https://services.example.com/$name")
+            node "$module" "${wargs[@]}" > "$out/$name.wasm.yaml" 2> "$out/$name.wasm.err"; code=$?
             ms=$(( ($(date +%s%N) - s) / 1000000 ))
             jvm=$(cmp -s "$res/expected/$name.profile.yaml" "$out/$name.jvm.yaml" && echo same || echo DIFFERENT)
             wasm=$(cmp -s "$res/expected/$name.profile.yaml" "$out/$name.wasm.yaml" && echo same || echo "DIFFERENT (exit $code)")
@@ -116,8 +149,13 @@ jobs:
           dependencyonly|dependency-schema-only,dependency-schema-only-dependency
           static-enum|scoped-domains-collisions
           CASES
-          first=$(ls "$out"/*.wasm.err | head -1)
-          { echo "## First WASM stderr ($(basename "$first"))"; echo '```'; head -40 "$first"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          first=$(find "$out" -name '*.wasm.err' -size +0 | sort | head -1)
+          if [[ -n $first ]]; then
+            { echo "## First non-empty WASM stderr ($(basename "$first"))"; echo '```'; head -60 "$first"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          for name in owned names; do
+            { echo "## $name: diff expected vs WASM"; echo '```diff'; diff "$res/expected/$name.profile.yaml" "$out/$name.wasm.yaml" | head -40; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          done
           exit $failed
 
       - if: always()
