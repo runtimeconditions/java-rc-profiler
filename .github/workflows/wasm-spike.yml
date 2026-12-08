@@ -70,6 +70,11 @@ jobs:
           import java.nio.file.Path;
           public final class SpikeMain {
               public static void main(String[] args) throws Exception {
+                  // Web Image leaves java.home unset, and javac's Locations builds a path from it when first loaded.
+                  // Parsing never reads the JDK's own modules, so any value will do.
+                  if (System.getProperty("java.home") == null) {
+                      System.setProperty("java.home", "/java-home");
+                  }
                   try (InputStream list = SpikeMain.class.getResourceAsStream("/spike/files.txt")) {
                       for (String name : new String(list.readAllBytes(), "UTF-8").split("\n")) {
                           if (name.isEmpty()) continue;
@@ -95,6 +100,7 @@ jobs:
           /usr/bin/time -v "$GRAALVM_HOME/bin/native-image" --tool:svm-wasm \
             -H:ConfigurationFileDirectories="$RUNNER_TEMP/metadata" \
             -H:IncludeResources='spike/.*' \
+            -H:+DebugNames \
             -cp "$SPIKE_CP" SpikeMain -o profiler 2>&1 | tee build.log
           {
             echo "## Build"
