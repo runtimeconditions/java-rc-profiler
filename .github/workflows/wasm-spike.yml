@@ -1,0 +1,133 @@
+# Throwaway feasibility check for issue #6: can GraalVM Web Image (the experimental WebAssembly backend of Native Image)
+# compile the unchanged profiler, and does the module give the same profiles as the CLI? Delete once decided.
+name: WASM spike
+
+on:
+  push:
+    branches: ['wasm-spike**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GRAALVM_TAG: jdk-25i7-25.0.5.1-ea.03
+  GRAALVM_SHA256: 5d83ff91be4af4f35e60ae3798f7420ee67ba1af4aa96f04679f166148b13eee
+  BINARYEN_VERSION: version_134.a
+  BINARYEN_SHA256: 1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd
+
+jobs:
+  spike:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '25'
+
+      - name: Build the jar
+        run: |
+          mvn -B -ntp -DskipTests package
+          echo "JAR=$(ls "$PWD"/target/runtimeconditions-java-profiler-*.jar | grep -v original)" >> "$GITHUB_ENV"
+
+      - name: Install Oracle GraalVM (early access) and Binaryen
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL -o graalvm.tgz "https://github.com/graalvm/oracle-graalvm-ea-builds/releases/download/$GRAALVM_TAG/graalvm-${GRAALVM_TAG}_linux-x64_bin.tar.gz"
+          echo "$GRAALVM_SHA256  graalvm.tgz" | sha256sum -c
+          curl -fsSL -o binaryen.tgz "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN_VERSION/binaryen-$BINARYEN_VERSION-x86_64-linux.tar.gz"
+          echo "$BINARYEN_SHA256  binaryen.tgz" | sha256sum -c
+          mkdir graalvm && tar xzf graalvm.tgz -C graalvm --strip-components=1
+          tar xzf binaryen.tgz
+          echo "GRAALVM_HOME=$RUNNER_TEMP/graalvm" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/binaryen-$BINARYEN_VERSION/bin" >> "$GITHUB_PATH"
+
+      # Native Image needs to know what is reached by reflection, resources and service loading (javac and Jackson both
+      # do this). The tracing agent records it while the whole test suite runs on the JVM.
+      - name: Record reachability metadata from the test suite
+        run: |
+          JAVA_HOME="$GRAALVM_HOME" mvn -B -ntp test "-DargLine=-agentlib:native-image-agent=config-merge-dir=$RUNNER_TEMP/metadata"
+          ls -la "$RUNNER_TEMP/metadata"
+
+      - name: Compile to WebAssembly
+        run: |
+          mkdir -p "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP/out"
+          start=$(date +%s)
+          set -o pipefail
+          /usr/bin/time -v "$GRAALVM_HOME/bin/native-image" --tool:svm-wasm \
+            -H:ConfigurationFileDirectories="$RUNNER_TEMP/metadata" \
+            -jar "$JAR" -o profiler 2>&1 | tee build.log
+          {
+            echo "## Build"
+            echo "- time: $(( $(date +%s) - start ))s"
+            echo "- peak memory: $(grep 'Maximum resident' build.log | awk '{print $NF}') KB (native-image launcher; the builder JVM is a child)"
+            echo "- free -m: $(free -m | awk '/Mem:/{print $2" MB total"}')"
+            echo '```'; ls -la; echo '```'
+            echo "- profiler.js.wasm gzipped: $(gzip -9c profiler.js.wasm | wc -c) bytes"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Runs every conformance case through the JVM CLI and the module, and compares both with the reviewed profile.
+      - name: Compare the module with the CLI
+        run: |
+          set +e  # a failing case is recorded, not fatal
+          res=src/test/resources
+          out="$RUNNER_TEMP/compare" && mkdir -p "$out"
+          module="$RUNNER_TEMP/out/profiler.js"
+          {
+            echo "## Version"
+            echo '```'
+            java -jar "$JAR" --version 2>&1
+            node "$module" --version 2>&1; echo "exit $?"
+            echo '```'
+            echo "## Conformance cases"
+            echo "| case | JVM vs expected | WASM vs expected | WASM time |"
+            echo "|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          failed=0
+          while IFS='|' read -r name packages; do
+            cp=$(echo "$packages" | tr ',' '\n' | sed "s#^#$PWD/$res/packages/#" | paste -sd:)
+            args=(profile generate --project "$PWD/$res/workloads/$name" --classpath "$cp" --name "$name" --workload-uri "https://services.example.com/$name")
+            java -jar "$JAR" "${args[@]}" > "$out/$name.jvm.yaml" 2> "$out/$name.jvm.err"
+            s=$(date +%s%N)
+            node "$module" "${args[@]}" > "$out/$name.wasm.yaml" 2> "$out/$name.wasm.err"; code=$?
+            ms=$(( ($(date +%s%N) - s) / 1000000 ))
+            jvm=$(cmp -s "$res/expected/$name.profile.yaml" "$out/$name.jvm.yaml" && echo same || echo DIFFERENT)
+            wasm=$(cmp -s "$res/expected/$name.profile.yaml" "$out/$name.wasm.yaml" && echo same || echo "DIFFERENT (exit $code)")
+            [[ $jvm == same && $wasm == same ]] || failed=1
+            echo "| $name | $jvm | $wasm | ${ms}ms |" >> "$GITHUB_STEP_SUMMARY"
+          done <<'CASES'
+          owned|owned-kind-interface
+          additive|additive-field,additive-field-dependency
+          transitive|transitive-closure,transitive-closure-middle,transitive-closure-leaf
+          alternatives|object-alternatives
+          union|heterogeneous-union
+          collections|collections-and-maps
+          recursive|recursive-reference
+          scoped|scoped-domains-collisions
+          names|source-name-preservation
+          dependencyonly|dependency-schema-only,dependency-schema-only-dependency
+          static-enum|scoped-domains-collisions
+          CASES
+          first=$(ls "$out"/*.wasm.err | head -1)
+          { echo "## First WASM stderr ($(basename "$first"))"; echo '```'; head -40 "$first"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $failed
+
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wasm-spike
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/out/profiler.js
+            ${{ runner.temp }}/out/profiler.js.wasm
+            ${{ runner.temp }}/out/build.log
+            ${{ runner.temp }}/metadata
+            ${{ runner.temp }}/compare
