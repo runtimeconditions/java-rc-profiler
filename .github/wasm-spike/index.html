@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Java WASM spike</title>
+<pre id="log"></pre>
+<script>
+  // Runs every case in one worker, one after another, and leaves the results on window.results.
+  (async () => {
+    const log = (s) => (document.getElementById("log").textContent += s + "\n");
+    const { cases } = await (await fetch("cases.json")).json();
+    const worker = new Worker("worker.js");
+    const ask = (c) => new Promise((resolve) => { worker.onmessage = (e) => resolve(e.data); worker.postMessage(c); });
+    const results = [];
+    for (const c of cases) {
+      const got = await ask(c);
+      const same = got.code === c.expected.code && got.stdout === c.expected.stdout && got.stderr === c.expected.stderr;
+      results.push({ name: c.name, same, ms: got.ms, startup: got.startup, got: same ? undefined : got });
+      log(`${same ? "same" : "DIFFERENT"}  ${c.name}  ${got.ms}ms`);
+    }
+    window.results = results;
+  })().catch((e) => { window.results = [{ name: "page", same: false, got: { stderr: String(e.stack || e) } }]; });
+</script>
