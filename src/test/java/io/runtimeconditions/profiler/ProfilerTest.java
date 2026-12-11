@@ -9,14 +9,28 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.runtimeconditions.profiler.TestSupport.Result;
+import io.runtimeconditions.profiler.extract.Extractor;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 class ProfilerTest {
     private static final String OWNED = "owned-kind-interface";
+
+    @Test
+    void packagesNamedLikeBuildOutputAreReadUnderMainSources(@TempDir Path temp) throws IOException {
+        Path packaged = temp.resolve("module/src/main/java/w/out/Packaged.java");
+        Path generated = temp.resolve("module/out/Generated.java");
+        for (Path file : new Path[] {packaged, generated}) {
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, "class C {}");
+        }
+
+        assertEquals(List.of(packaged), Extractor.projectFiles(temp));
+    }
 
     @Test
     void theWorkloadIsAnalyzedNeverExecuted() {

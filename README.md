@@ -14,7 +14,7 @@ The same declarations produce the same profile in every language.
 Runtime Conditions is currently seeking adoption by an established parent project. The
 repositories in this organization are split for hands-on usability, review, demos, and
 implementation feedback. They are not intended to present Runtime Conditions as a standalone
-foundation or competing project.
+foundation or competing project.  
 
 ## Requirements
 
@@ -66,6 +66,7 @@ The profiler must be able to determine each value statically. It follows:
 A value it cannot determine, such as a method call, a parameter, or a field that is not `final`, fails
 with the file, line, and column. It never produces a partial condition. Sources under `src/test`,
 build output (`target`, `build`, `out`), hidden directories, and symbolic links are not read.
+Under `src/main/java` a directory is a Java package, so these names are read there.
 
 ## Choosing the JDK
 
