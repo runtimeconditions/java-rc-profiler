@@ -92,7 +92,10 @@ public final class Extractor {
         this.catalog = catalog;
     }
 
-    /** The Java files that make up the project: everything outside build output, hidden directories and tests. */
+    /**
+     * The Java files that make up the project: everything outside build output, hidden directories and tests.
+     * Under src/main/java a directory is a package, so its name never marks it as build output or tests.
+     */
     public static List<Path> projectFiles(Path root) {
         List<Path> found = new ArrayList<>();
         Path base = root.toAbsolutePath().normalize();
@@ -104,11 +107,14 @@ public final class Extractor {
                         return FileVisitResult.CONTINUE;
                     }
                     String name = dir.getFileName().toString();
-                    if (attrs.isSymbolicLink() || SKIPPED.contains(name) || name.startsWith(".")) {
+                    if (attrs.isSymbolicLink() || name.startsWith(".")) {
                         return FileVisitResult.SKIP_SUBTREE;
                     }
                     Path relative = base.relativize(dir);
-                    if (relative.endsWith(Path.of("src", "test"))) {
+                    if (inMainSources(relative)) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                    if (SKIPPED.contains(name) || relative.endsWith(Path.of("src", "test"))) {
                         return FileVisitResult.SKIP_SUBTREE;
                     }
                     return FileVisitResult.CONTINUE;
@@ -129,6 +135,16 @@ public final class Extractor {
         }
         found.sort(null);
         return found;
+    }
+
+    private static boolean inMainSources(Path relative) {
+        Path main = Path.of("src", "main", "java");
+        for (int i = 0; i + main.getNameCount() <= relative.getNameCount(); i++) {
+            if (relative.subpath(i, i + main.getNameCount()).equals(main)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Parses all files so that constants can be followed between them. */
