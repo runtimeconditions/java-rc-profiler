@@ -6,18 +6,24 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.source.tree.AnnotatedTypeTree;
 import com.sun.source.tree.BinaryTree;
 import com.sun.source.tree.BlockTree;
+import com.sun.source.tree.CatchTree;
 import com.sun.source.tree.ClassTree;
 import com.sun.source.tree.CompilationUnitTree;
+import com.sun.source.tree.EnhancedForLoopTree;
 import com.sun.source.tree.ExpressionTree;
+import com.sun.source.tree.ForLoopTree;
 import com.sun.source.tree.IdentifierTree;
+import com.sun.source.tree.LambdaExpressionTree;
 import com.sun.source.tree.LiteralTree;
 import com.sun.source.tree.MemberSelectTree;
+import com.sun.source.tree.MethodTree;
 import com.sun.source.tree.MethodInvocationTree;
 import com.sun.source.tree.NewClassTree;
 import com.sun.source.tree.ParameterizedTypeTree;
 import com.sun.source.tree.ParenthesizedTree;
 import com.sun.source.tree.StatementTree;
 import com.sun.source.tree.Tree;
+import com.sun.source.tree.TryTree;
 import com.sun.source.tree.TypeCastTree;
 import com.sun.source.tree.UnaryTree;
 import com.sun.source.tree.VariableTree;
@@ -809,20 +815,35 @@ public final class Extractor {
     }
 
     private Constant simpleConstant(String name, SourceFile source, TreePath scope) {
-        for (TreePath path = scope; path != null; path = path.getParentPath()) {
+        // Walk outwards from the use. The first declaration of the name decides it, as in Java: a local variable,
+        // parameter or loop variable hides a field of the same name, so a value that is not a final local with an
+        // initializer is not a constant, and the search stops there instead of falling through to a field.
+        Tree child = null;
+        for (TreePath path = scope; path != null; child = path.getLeaf(), path = path.getParentPath()) {
             Tree leaf = path.getLeaf();
             if (leaf instanceof BlockTree block) {
-                for (StatementTree statement : block.getStatements()) {
-                    if (statement instanceof VariableTree variable && variable.getName().contentEquals(name) && isFinal(variable)
-                            && variable.getInitializer() != null) {
-                        return new Constant(variable.getInitializer(), source, path);
-                    }
+                VariableTree local = localBefore(block.getStatements(), child, name);
+                if (local != null) {
+                    return isFinal(local) && local.getInitializer() != null
+                            ? new Constant(local.getInitializer(), source, new TreePath(path, local)) : null;
                 }
             } else if (leaf instanceof ClassTree type) {
                 Constant found = fieldOf(type, name);
                 if (found != null) {
                     return found;
                 }
+            } else if (leaf instanceof MethodTree method && declares(method.getParameters(), name)) {
+                return null;
+            } else if (leaf instanceof LambdaExpressionTree lambda && declares(lambda.getParameters(), name)) {
+                return null;
+            } else if (leaf instanceof ForLoopTree loop && declaresStatement(loop.getInitializer(), name)) {
+                return null;
+            } else if (leaf instanceof EnhancedForLoopTree loop && loop.getVariable().getName().contentEquals(name)) {
+                return null;
+            } else if (leaf instanceof CatchTree handler && handler.getParameter().getName().contentEquals(name)) {
+                return null;
+            } else if (leaf instanceof TryTree attempt && declares(attempt.getResources(), name)) {
+                return null;
             }
         }
         for (SourceFile.Import item : source.imports) {
@@ -838,6 +859,28 @@ public final class Extractor {
             }
         }
         return null;
+    }
+
+    /** The local variable the name refers to in a block: the last one declared before the statement being read. */
+    private static VariableTree localBefore(List<? extends StatementTree> statements, Tree until, String name) {
+        VariableTree found = null;
+        for (StatementTree statement : statements) {
+            if (statement == until) {
+                break;
+            }
+            if (statement instanceof VariableTree variable && variable.getName().contentEquals(name)) {
+                found = variable;
+            }
+        }
+        return found;
+    }
+
+    private static boolean declares(List<? extends Tree> variables, String name) {
+        return variables.stream().anyMatch(item -> item instanceof VariableTree variable && variable.getName().contentEquals(name));
+    }
+
+    private static boolean declaresStatement(List<? extends StatementTree> statements, String name) {
+        return declares(statements, name);
     }
 
     private Constant fieldOf(ClassTree type, String name) {
