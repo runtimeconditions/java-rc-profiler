@@ -1,0 +1,2 @@
+src/test/resources/**/*.yaml text eol=lf
+src/main/resources/schemas/**/*.yaml text eol=lf
