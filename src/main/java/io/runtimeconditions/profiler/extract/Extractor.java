@@ -738,6 +738,9 @@ public final class Extractor {
             if (value instanceof Integer || value instanceof Long) {
                 return Json.NODES.numberNode(((Number) value).longValue());
             }
+            if (value instanceof Float number) {
+                return Json.NODES.numberNode(number);
+            }
             if (value instanceof Number number) {
                 return Json.NODES.numberNode(number.doubleValue());
             }
@@ -750,6 +753,9 @@ public final class Extractor {
             if (operand.isIntegralNumber()) {
                 return Json.NODES.numberNode(-operand.longValue());
             }
+            if (operand.isFloat()) {
+                return Json.NODES.numberNode(-operand.floatValue());
+            }
             if (operand.isNumber()) {
                 return Json.NODES.numberNode(-operand.doubleValue());
             }
@@ -760,8 +766,14 @@ public final class Extractor {
             if (!left.isValueNode() || !right.isValueNode() || left.isNull() || right.isNull()) {
                 throw new ProfilerException(STAGE, "only strings, numbers, and booleans can be joined statically", at);
             }
-            if (left.isIntegralNumber() && right.isIntegralNumber()) {
-                return Json.NODES.numberNode(left.longValue() + right.longValue());
+            if (left.isNumber() && right.isNumber()) {
+                if (left.isIntegralNumber() && right.isIntegralNumber()) {
+                    return Json.NODES.numberNode(left.longValue() + right.longValue());
+                }
+                if ((left.isFloat() || right.isFloat()) && !left.isDouble() && !right.isDouble()) {
+                    return Json.NODES.numberNode(left.floatValue() + right.floatValue());
+                }
+                return Json.NODES.numberNode(left.doubleValue() + right.doubleValue());
             }
             return Json.NODES.textNode(left.asText() + right.asText());
         }
